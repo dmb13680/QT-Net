@@ -24,7 +24,7 @@ reassociation (rotations are applied by XLA instead of numpy); in tests the
 loss histories agree to ~1e-7.
 
 When to use it: the loop removes host<->device traffic and per-step
-synchronisation, which matters on a GPU (1.1-1.5x faster per step in our
+synchronisation, which matters on a GPU (1.2-1.5x faster per step in our
 measurements).  On a CPU-only JAX install there is no transfer to save and
 both loops run at the same speed.  ``scripts/atomic/train_multitask.py`` uses
 this loop only with ``--fast-loop``.  See ``docs/PERFORMANCE.md``.

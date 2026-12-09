@@ -86,7 +86,7 @@ them. This gives the same result with far fewer operations. Nothing
 **Note.** XLA estimates that the bytes moved per step stay about the same
 (89 → 90 GB). On a GPU, where these models are usually limited by memory
 bandwidth, the gain from the FLOP reduction is therefore smaller than on CPU:
-about 1.1–1.2× per step (see [GPU measurements](#gpu-measurements)).
+about 1.15–1.2× per step (see [GPU measurements](#gpu-measurements)).
 
 ## 3. Device-resident training loop (optional)
 
@@ -108,7 +108,7 @@ loss histories of both loops agree to about 1e-7.
 
 **Status.** The loop is **opt-in**.
 - **On a GPU, use it.** It was 1.54× faster than the original loop on an
-  RTX 4050 and 1.09× faster on a Tesla T4 (see
+  RTX 4050 and 1.2–1.5× faster on a Tesla T4 (see
   [GPU measurements](#gpu-measurements)).
 - **On CPU it makes no difference:** 6.57 s per step for both loops
   (16 threads, batch 256), with identical loss histories. An earlier
@@ -127,15 +127,16 @@ data pipeline is identical.
 
 | GPU | Batch | Original | This branch | Speed-up |
 |---|---|---|---|---|
-| Tesla T4, 16 GB (Kaggle) | 256 | 307 ms | 276 ms | 1.11× |
-| Tesla T4, 16 GB (Kaggle) | 128 | 125 ms | 110 ms | 1.14× |
+| Tesla T4, 16 GB (Kaggle) | 256 | 335 ms | 293 ms | 1.14× |
+| Tesla T4, 16 GB (Kaggle) | 128 | 134 ms | 112 ms | 1.20× |
 | RTX 4050 Laptop, 6 GB | 128 | 116 ms | 99 ms | 1.17× |
 
 **Full training loop** (steady state, per step):
 
 | GPU | Batch | Original model, original loop | This branch, original loop | This branch, `--fast-loop` |
 |---|---|---|---|---|
-| Tesla T4, 16 GB | 128 | – | 288 ms | 264 ms |
+| Tesla T4, 16 GB | 256 | 679 ms | 638 ms | 531 ms (**1.28×** overall) |
+| Tesla T4, 16 GB | 128 | 445 ms | 453 ms | 301 ms (**1.48×** overall) |
 | RTX 4050 Laptop, 6 GB | 128 | **5 750 ms** | 331 ms | 215 ms |
 | RTX 4050 Laptop, 6 GB | 64 | 230 ms | 220 ms | – |
 
@@ -147,9 +148,13 @@ data pipeline is identical.
   forcing XLA to recompute intermediates; this branch stays just below it.
   The margin is small, so do not read this as a general memory saving.
   Batch 256, the paper's setting, needs a 16 GB card with either version.
-- **Loop overhead dominates on GPU.** The model step is ~100 ms, the
-  original loop adds over 200 ms per step on top. This is what
+- **Loop overhead dominates on GPU.** On the T4 at batch 256 the model step
+  takes ~290 ms, but the original loop needs ~640 ms per step. Most of the
+  difference is host-side work and host-device traffic, which is what
   `--fast-loop` removes.
+- On the T4 both steps agree with the original to ≤1.1e-6 relative
+  (predictions and gradients), and all loss histories match to 4 digits
+  or better.
 
 **Floating-point precision on Ampere and newer GPUs.** By default XLA runs
 float32 matrix products in TF32 there (about 3 decimal digits). Different
@@ -188,11 +193,6 @@ python scripts/benchmarks/benchmark_speed.py compare step_upstream.npz step.npz
 - **Use `--max-dim 1`** when precomputing complexes for QT-Net (`SGNN_v2`).
   The model never reads the bags-of-bonds (dimension 2), and their
   edge-to-edge "up" adjacency is the largest array in a `max_dim=2` batch.
-
-## Open points
-
-- **GPU loop at batch 256.** The comparison of the three loops at the
-  paper's batch size on a 16 GB GPU is still missing.
 
 ## Observations not changed here
 
