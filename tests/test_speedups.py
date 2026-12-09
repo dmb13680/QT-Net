@@ -189,8 +189,10 @@ def test_pruned_batch_gives_identical_predictions():
     model = SGNN_v2(num_species=4, rngs=nnx.Rngs(0), **SMALL_MODEL)
     full = model(jax.device_put(batch))
     pruned = model(jax.device_put(prune_batches([batch])[0]))
+    # Bit-identical on CPU. On GPU, segment_sum uses atomic adds whose order
+    # is not fixed, so two identical calls can already differ by ~1e-7.
     for key in ('scalars', 'vectors', 'tensors'):
-        np.testing.assert_array_equal(full[key], pruned[key])
+        np.testing.assert_allclose(full[key], pruned[key], rtol=1e-5, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------
