@@ -148,9 +148,19 @@ def bench_loop(args):
                            augment_key=jax.random.PRNGKey(0), rotate_every=1)
         return time.perf_counter() - t, hist, len(batches)
 
+    # Each run builds a new model, so every jitted function is traced and
+    # compiled again.  The persistent compilation cache makes that cost the
+    # same in every run (a cache load instead of a fresh compile); without it,
+    # compile-time noise can exceed the K epochs being measured.
+    cache = os.path.join(REPO, ".jax_cache")
+    jax.config.update("jax_compilation_cache_dir", cache)
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
+    jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
+
     for name, fn in loops.items():
-        # Time 1 epoch (incl. compilation) and 1+K epochs; the difference is
-        # the steady-state cost of K epochs.
+        run(fn, 1)  # warm-up: fills the compilation cache
+        # Time 1 epoch and 1+K epochs; the difference is the steady-state
+        # cost of K epochs.
         t1, _, nb = run(fn, 1)
         tk, hist, _ = run(fn, 1 + args.epochs)
         per_step = (tk - t1) / (args.epochs * nb)

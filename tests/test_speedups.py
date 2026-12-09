@@ -37,6 +37,12 @@ helpers = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = helpers  # dataclasses need the module registered
 _spec.loader.exec_module(helpers)
 
+# The tests compare two orderings of the same float32 arithmetic.  On Ampere
+# and newer NVIDIA GPUs XLA runs float32 matmuls in TF32 by default (~3 decimal
+# digits), which would hide real differences behind rounding noise of ~1e-3.
+# Full float32 precision makes the comparisons meaningful on every backend.
+jax.config.update("jax_default_matmul_precision", "highest")
+
 from qtnet.jax_models import layers_inference, scalar_layers  # noqa: E402
 from qtnet.jax_models.augmentation import augment_batches_fast  # noqa: E402
 from qtnet.jax_models.fast_train import (  # noqa: E402

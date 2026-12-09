@@ -223,7 +223,7 @@ This fork speeds up the atomic pipeline without changing results (same parameter
 
 - Precomputing complexes is ~126–263× faster (AIMEl: ~4.5 h → ~1 min).
 - One QT-Net training step needs 36 % fewer FLOPs and runs 2.8× faster on CPU.
-- `train_multitask.py --fast-loop` (optional) keeps all batches on the accelerator and syncs with the host once per epoch. It is aimed at GPU training.
+- `train_multitask.py --fast-loop` (optional) keeps all batches on the accelerator and syncs with the host once per epoch. It is aimed at GPU training (1.1–1.5× faster than the original loop in our GPU measurements).
 - For QT-Net (`SGN2`, `SNF2`), precompute with `--max-dim 1`: these models do not read the bags-of-bonds cochain.
 
 ```bash

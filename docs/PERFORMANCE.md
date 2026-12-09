@@ -15,8 +15,7 @@ unchanged, and existing checkpoints load as before.
 
 Measured on CPU (16 threads, JAX 0.6.2, Flax 0.10.7) with the SG-8-12
 configuration (8 Bohr cutoff, 12 neighbours, 7 layers, width 32, hidden 64).
-JAX has no GPU support on native Windows, so GPU timings still need to be
-measured; see [Open points](#open-points).
+GPU results are in [GPU measurements](#gpu-measurements).
 
 What the precompute change means in practice:
 
@@ -86,8 +85,8 @@ them. This gives the same result with far fewer operations. Nothing
 
 **Note.** XLA estimates that the bytes moved per step stay about the same
 (89 → 90 GB). On a GPU, where these models are usually limited by memory
-bandwidth, the gain from the FLOP reduction will therefore be smaller than
-on CPU.
+bandwidth, the gain from the FLOP reduction is therefore smaller than on CPU:
+about 1.1–1.2× per step (see [GPU measurements](#gpu-measurements)).
 
 ## 3. Device-resident training loop (optional)
 
@@ -107,14 +106,55 @@ layout as `train_utils.train_multitask`.
 **Equivalence.** With validation, checkpoints and augmentation enabled, the
 loss histories of both loops agree to about 1e-7.
 
-**Status.** This loop targets GPUs and is **opt-in** for now.
-- In one CPU measurement on 16 threads it was ~15 % slower than the
-  original loop.
-- In a run limited to 2 threads it was clearly faster.
-- The CPU behaviour is still being investigated, and GPU numbers are
-  missing.
+**Status.** The loop is **opt-in**.
+- **On a GPU, use it.** It was 1.54× faster than the original loop on an
+  RTX 4050 and 1.09× faster on a Tesla T4 (see
+  [GPU measurements](#gpu-measurements)).
+- On CPU it was ~15 % slower than the original loop in one measurement on
+  16 threads, but clearly faster in a run limited to 2 threads. This is
+  still being investigated, so the default stays the original loop.
 
-The default stays the original loop until both are measured.
+## GPU measurements
+
+SG-8-12 configuration, JAX 0.6.2 with CUDA 12. "Original" is the
+original model and loop with only the precompute change applied, so that the
+data pipeline is identical.
+
+**One training step** (forward + backward, median of 20 steps):
+
+| GPU | Batch | Original | This branch | Speed-up |
+|---|---|---|---|---|
+| Tesla T4, 16 GB (Kaggle) | 256 | 307 ms | 276 ms | 1.11× |
+| Tesla T4, 16 GB (Kaggle) | 128 | 125 ms | 110 ms | 1.14× |
+| RTX 4050 Laptop, 6 GB | 128 | 116 ms | 99 ms | 1.17× |
+
+**Full training loop** (steady state, per step):
+
+| GPU | Batch | Original model, original loop | This branch, original loop | This branch, `--fast-loop` |
+|---|---|---|---|---|
+| Tesla T4, 16 GB | 128 | – | 288 ms | 264 ms |
+| RTX 4050 Laptop, 6 GB | 128 | **5 750 ms** | 331 ms | 215 ms |
+| RTX 4050 Laptop, 6 GB | 64 | 230 ms | 220 ms | – |
+
+- **Memory cliff on small GPUs.** At batch 128 on the 6 GB card, the
+  original model was 18× slower inside the training loop than in the
+  single-step benchmark. The training step was compiled only once (checked
+  with `JAX_LOG_COMPILES=1`), and at batch 64 both models ran at the same
+  speed. The original step therefore crosses the memory limit, most likely
+  forcing XLA to recompute intermediates; this branch stays just below it.
+  The margin is small, so do not read this as a general memory saving.
+  Batch 256, the paper's setting, needs a 16 GB card with either version.
+- **Loop overhead dominates on GPU.** The model step is ~100 ms, the
+  original loop adds over 200 ms per step on top. This is what
+  `--fast-loop` removes.
+
+**Floating-point precision on Ampere and newer GPUs.** By default XLA runs
+float32 matrix products in TF32 there (about 3 decimal digits). Different
+but equivalent operation orders then differ by ~5e-4 relative, which is
+rounding noise, not a change in the model. With full precision
+(`JAX_DEFAULT_MATMUL_PRECISION=highest`) the RTX 4050 gives a relative
+difference of 7e-7 between both versions, the same as on CPU and T4. The
+equivalence tests set full precision themselves.
 
 ## How to verify
 
@@ -148,8 +188,8 @@ python scripts/benchmarks/benchmark_speed.py compare step_upstream.npz step.npz
 
 ## Open points
 
-- **GPU timings.** Measure the end-to-end speed-up on a GPU, especially
-  `--fast-loop` against the original loop.
+- **GPU loop at batch 256.** The comparison of the three loops at the
+  paper's batch size on a 16 GB GPU is still missing.
 - **CPU behaviour of `--fast-loop`.** Explain why it depends on the thread
   count.
 
