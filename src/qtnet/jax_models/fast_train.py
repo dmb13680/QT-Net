@@ -17,17 +17,17 @@ identical to the original loop; only *how* the work is scheduled changes:
    and transferred once per epoch.
 4. **Functional jit.**  ``nnx.jit`` re-splits/merges the module graph on every
    call (Python overhead per step).  The model+optimizer state is split once
-   and a plain ``jax.jit`` step with buffer donation is used.
+   and a plain ``jax.jit`` step is used, with buffer donation on accelerators.
 
 Numerically the result matches the original loop up to floating point
 reassociation (rotations are applied by XLA instead of numpy); in tests the
 loss histories agree to ~1e-7.
 
 When to use it: the loop removes host<->device traffic and per-step
-synchronisation, which matters on a GPU.  On a CPU-only JAX install there is
-no transfer to save, and the original loop was measured to be ~15% faster
-there, so ``scripts/atomic/train_multitask.py`` only uses this loop with
-``--fast-loop``.  See ``docs/PERFORMANCE.md``.
+synchronisation, which matters on a GPU (1.1-1.5x faster per step in our
+measurements).  On a CPU-only JAX install there is no transfer to save and
+both loops run at the same speed.  ``scripts/atomic/train_multitask.py`` uses
+this loop only with ``--fast-loop``.  See ``docs/PERFORMANCE.md``.
 """
 
 from __future__ import annotations
@@ -168,7 +168,12 @@ def make_steps(graphdef, element_weight_array, use_mse_loss, pass_loss_value):
         model, _ = nnx.merge(graphdef, state)
         return _loss_and_aux(model, batch, element_weight_array, loss_fn)[1]
 
-    return (jax.jit(train_step, donate_argnums=(0,)), jax.jit(val_step))
+    # Donating the state lets XLA update parameters and optimiser moments in
+    # place, which saves memory and copies on accelerators.  On the CPU
+    # backend it made the step ~20 % slower in our measurements (aliasing
+    # constraints cost more than the copies they save), so it is skipped there.
+    donate = () if jax.default_backend() == "cpu" else (0,)
+    return (jax.jit(train_step, donate_argnums=donate), jax.jit(val_step))
 
 
 # ═══════════════════════════════════════════════════════════════════════

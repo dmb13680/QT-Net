@@ -447,7 +447,7 @@ Examples:
         help="Use the device-resident training loop from "
              "qtnet.jax_models.fast_train (same losses and checkpoints; data "
              "stays on the accelerator, one host sync per epoch). Intended "
-             "for GPU runs; on CPU the original loop is currently faster. "
+             "for GPU runs; on CPU both loops run at the same speed. "
              "See docs/PERFORMANCE.md.",
     )
     parser.add_argument(

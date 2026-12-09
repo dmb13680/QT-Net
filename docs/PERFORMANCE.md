@@ -110,9 +110,12 @@ loss histories of both loops agree to about 1e-7.
 - **On a GPU, use it.** It was 1.54× faster than the original loop on an
   RTX 4050 and 1.09× faster on a Tesla T4 (see
   [GPU measurements](#gpu-measurements)).
-- On CPU it was ~15 % slower than the original loop in one measurement on
-  16 threads, but clearly faster in a run limited to 2 threads. This is
-  still being investigated, so the default stays the original loop.
+- **On CPU it makes no difference:** 6.57 s per step for both loops
+  (16 threads, batch 256), with identical loss histories. An earlier
+  version was ~15 % slower on CPU. The cause was buffer donation of the
+  model and optimiser state, which made a single step ~20 % slower on the
+  XLA CPU backend (7.2 s vs. 6.1 s). Donation is now used only on
+  accelerators.
 
 ## GPU measurements
 
@@ -190,8 +193,6 @@ python scripts/benchmarks/benchmark_speed.py compare step_upstream.npz step.npz
 
 - **GPU loop at batch 256.** The comparison of the three loops at the
   paper's batch size on a 16 GB GPU is still missing.
-- **CPU behaviour of `--fast-loop`.** Explain why it depends on the thread
-  count.
 
 ## Observations not changed here
 
