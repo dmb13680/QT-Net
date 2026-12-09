@@ -217,6 +217,20 @@ python scripts/molecular/chemprop/train_chemprop.py
 
 ---
 
+## ⚡ Performance
+
+This fork speeds up the atomic pipeline without changing results (same parameters, checkpoints and losses). Details, measurements and how to verify them are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+- Precomputing complexes is ~126–263× faster (AIMEl: ~4.5 h → ~1 min).
+- One QT-Net training step needs 36 % fewer FLOPs and runs 2.8× faster on CPU.
+- `train_multitask.py --fast-loop` (optional) keeps all batches on the accelerator and syncs with the host once per epoch. It is aimed at GPU training (1.2–1.5× faster than the original loop in our GPU measurements).
+- For QT-Net (`SGN2`, `SNF2`), precompute with `--max-dim 1`: these models do not read the bags-of-bonds cochain.
+
+```bash
+pytest tests/test_speedups.py -q                                    # equivalence tests
+python scripts/benchmarks/benchmark_speed.py step --save step.npz   # speed benchmark
+```
+
 ## 🔮 QTAIM Inference Pipeline
 
 To run the *informed* molecular variant on QM9 molecules outside the AIM-labelled subset, QT-Net imputes per-atom AIM properties via an ensemble of atomic models. The full pipeline lives in `scripts/inference/`:
@@ -374,6 +388,7 @@ QT-Net/
 │   └── data_utils.py
 ├── scripts/               # Training, HPO, and inference entry points
 │   ├── atomic/
+│   ├── benchmarks/        # Speed benchmarks (see docs/PERFORMANCE.md)
 │   ├── molecular/{jax,xgboost,chemprop}/
 │   └── inference/
 ├── data_curation/         # Datasets and preprocessing notebooks
@@ -388,7 +403,9 @@ QT-Net/
 │   ├── molecular/<variant>/fold_<n>/frac_<f>/
 │   ├── molecular/env_holdout/<variant>/fold_<n>/frac_<f>/
 │   └── inference/<model_type>/model_<i>/
-└── optimal_hyperparams/   # Hyperparameter JSONs read by the atomic and ensemble training scripts
+├── optimal_hyperparams/   # Hyperparameter JSONs read by the atomic and ensemble training scripts
+├── docs/                  # Performance notes
+└── tests/                 # Test helpers, notebooks and equivalence tests
 ```
 
 ---

@@ -76,7 +76,7 @@ class Cochain:
                 assert is_integer_like(self.num_cells_down) and self.num_cells_down >= 0, \
                     "dim-0 cochain with down connectivity requires valid num_cells_down"
                 if self.down_intermediaries is not None and self.down_intermediaries.size > 0:
-                    assert jnp.max(self.down_intermediaries) <= self.num_cells_down - 1
+                    assert np.max(self.down_intermediaries) <= self.num_cells_down - 1
 
         else:
 
@@ -88,7 +88,7 @@ class Cochain:
                 # Only check bounds if down_intermediaries is not empty
                 if self.down_intermediaries is not None:
                     if self.down_intermediaries.size > 0:
-                        assert jnp.max(self.down_intermediaries) <= self.num_cells_down-1
+                        assert np.max(self.down_intermediaries) <= self.num_cells_down-1
 
             else:
 
@@ -121,7 +121,7 @@ class Cochain:
         ]:
             
             if arr is not None and arr.size > 0:
-                assert jnp.all((arr >= 0) & (arr < maxval)), f"{arr_name} contains out-of-bounds indices"
+                assert np.all((arr >= 0) & (arr < maxval)), f"{arr_name} contains out-of-bounds indices"
 
         # Check consistency between up_* arrays and up_intermediaries
         if self.up_senders is not None or self.up_receivers is not None:
@@ -155,25 +155,25 @@ class Cochain:
                 )
 
         if self.up_intermediaries is not None and self.up_intermediaries.size > 0 and self.num_cells_up is not None:
-            assert jnp.all((self.up_intermediaries >= 0) & (self.up_intermediaries < self.num_cells_up)), "up_intermediaries out of bounds"
+            assert np.all((self.up_intermediaries >= 0) & (self.up_intermediaries < self.num_cells_up)), "up_intermediaries out of bounds"
         
         if self.down_intermediaries is not None and self.down_intermediaries.size > 0 and self.num_cells_down is not None:
-            assert jnp.all((self.down_intermediaries >= 0) & (self.down_intermediaries < self.num_cells_down)), "down_intermediaries out of bounds"
+            assert np.all((self.down_intermediaries >= 0) & (self.down_intermediaries < self.num_cells_down)), "down_intermediaries out of bounds"
 
         # Check consistency for new boundary/coboundary message arrays
         if self.boundary_senders is not None or self.boundary_receivers is not None:
             assert self.boundary_senders is not None and self.boundary_receivers is not None, "boundary_senders and boundary_receivers must both be None or both not None"
             if self.boundary_senders.size > 0:
                 assert self.num_cells_down is not None and self.num_cells_down > 0, "boundary messages require num_cells_down > 0"
-                assert jnp.all((self.boundary_senders >= 0) & (self.boundary_senders < self.num_cells_down)), "boundary_senders out of bounds"
-                assert jnp.all((self.boundary_receivers >= 0) & (self.boundary_receivers < self.num_cells)), "boundary_receivers out of bounds"
+                assert np.all((self.boundary_senders >= 0) & (self.boundary_senders < self.num_cells_down)), "boundary_senders out of bounds"
+                assert np.all((self.boundary_receivers >= 0) & (self.boundary_receivers < self.num_cells)), "boundary_receivers out of bounds"
 
         if self.coboundary_senders is not None or self.coboundary_receivers is not None:
             assert self.coboundary_senders is not None and self.coboundary_receivers is not None, "coboundary_senders and coboundary_receivers must both be None or both not None"
             if self.coboundary_senders.size > 0:
                 assert self.num_cells_up is not None and self.num_cells_up > 0, "coboundary messages require num_cells_up > 0"
-                assert jnp.all((self.coboundary_senders >= 0) & (self.coboundary_senders < self.num_cells_up)), "coboundary_senders out of bounds"
-                assert jnp.all((self.coboundary_receivers >= 0) & (self.coboundary_receivers < self.num_cells)), "coboundary_receivers out of bounds"
+                assert np.all((self.coboundary_senders >= 0) & (self.coboundary_senders < self.num_cells_up)), "coboundary_senders out of bounds"
+                assert np.all((self.coboundary_receivers >= 0) & (self.coboundary_receivers < self.num_cells)), "coboundary_receivers out of bounds"
 
         # Check feature dimensions
         if self.x is not None:
@@ -766,6 +766,37 @@ def compute_ring_gyration_tensor(positions: jnp.ndarray, ring_atoms: List[int]) 
 
 
 
+# Frobenius weights of the 5-component L=2 basis [xy, xz, yz, aniso, zz]
+# (numpy copy of ``FROBENIUS_WEIGHTS_L2``): off-diagonal entries appear twice
+# in the full 3x3 matrix, hence weight 2; see ``compute_frobenius_norm``.
+_FROB_W_NP = np.array([2.0, 2.0, 2.0, 2.0, 1.5], dtype=np.float32)
+
+
+def _gyration_tensor_bucketed(r_ij: np.ndarray):
+    """Run ``compute_gyration_tensor`` on a zero-padded power-of-two bucket.
+
+    ``compute_gyration_tensor`` is jitted, and XLA compiles a jitted function
+    once per input shape.  Every molecule has its own edge count, so calling
+    it directly compiled a new program for almost every molecule.  Padding the
+    input to the next power of two (at least 64 rows) limits this to a handful
+    of compilations.  The function is row-wise, so the first ``n`` rows of the
+    padded result are exactly the values for the unpadded input.
+
+    Args:
+        r_ij: Edge displacement vectors, shape ``(n_edges, 3)``, float32.
+
+    Returns:
+        Tuple ``(G, G_norm)`` as numpy arrays of shape ``(n_edges, 5)`` and
+        ``(n_edges,)``.
+    """
+    n = r_ij.shape[0]
+    m = max(64, 1 << (n - 1).bit_length())
+    padded = np.zeros((m, 3), dtype=np.float32)
+    padded[:n] = r_ij
+    G, G_norm = compute_gyration_tensor(jnp.asarray(padded))
+    return np.asarray(G)[:n], np.asarray(G_norm)[:n]
+
+
 def row_to_complex(
     row,
     element_to_idx: Dict[str, int],
@@ -830,11 +861,17 @@ def row_to_complex(
         np.asarray(row['position_y'], dtype=np.float32),
         np.asarray(row['position_z'], dtype=np.float32),
     ])
-    positions = jnp.asarray(pos_np)
+    # PERFORMANCE: everything below is built with numpy, not jax.numpy.
+    # Eager jnp ops on per-molecule shapes compiled a fresh XLA program for
+    # almost every molecule; 95% of the precompute time was compilation.
+    # With numpy, precompute is ~125x (max_dim=1) to ~260x (max_dim=2)
+    # faster and produces bit-identical node and edge arrays.
+    # See docs/PERFORMANCE.md.
+    positions = pos_np
 
-    species_indices = jnp.array(
+    species_indices = np.array(
         [element_to_idx.get(sym, len(element_to_idx)) for sym in atom_symbols],
-        dtype=jnp.int32,
+        dtype=np.int32,
     )
 
     # ---- edges ----
@@ -888,14 +925,14 @@ def row_to_complex(
     # ---- edge gyration tensors and interatomic distances ----
     if n_edges > 0:
         r_ij_np = pos_np[edge_j] - pos_np[edge_i]         # (n_edges, 3)
-        edge_G, edge_G_norm = compute_gyration_tensor(jnp.asarray(r_ij_np))
-        edge_distance = jnp.asarray(
-            np.linalg.norm(r_ij_np, axis=-1), dtype=jnp.float32
+        edge_G, edge_G_norm = _gyration_tensor_bucketed(r_ij_np)
+        edge_distance = np.asarray(
+            np.linalg.norm(r_ij_np, axis=-1), dtype=np.float32
         )  # (n_edges,)
     else:
-        edge_G = jnp.zeros((0, 5), dtype=jnp.float32)
-        edge_G_norm = jnp.zeros((0,), dtype=jnp.float32)
-        edge_distance = jnp.zeros((0,), dtype=jnp.float32)
+        edge_G = np.zeros((0, 5), dtype=np.float32)
+        edge_G_norm = np.zeros((0,), dtype=np.float32)
+        edge_distance = np.zeros((0,), dtype=np.float32)
 
     # ---- node connectivity (dim 0) ----
     node_up_s, node_up_r, node_up_i = [], [], []
@@ -951,20 +988,21 @@ def row_to_complex(
     # ---- bag-of-bonds gyration tensors and sum of edge distances ----
     bag_G_list, bag_G_norm_list, bag_dist_sum_list = [], [], []
     for bag_idx in range(n_bags):
-        eidxs = jnp.array(bag_edge_lists[bag_idx])
-        bag_tensor = jnp.sum(edge_G[eidxs], axis=0)
+        eidxs = np.asarray(bag_edge_lists[bag_idx], dtype=np.int64)
+        bag_tensor = np.sum(edge_G[eidxs], axis=0)
         bag_G_list.append(bag_tensor)
-        bag_G_norm_list.append(compute_frobenius_norm(bag_tensor))
-        bag_dist_sum_list.append(jnp.sum(edge_distance[eidxs]))
+        # Same formula as compute_frobenius_norm, evaluated in numpy.
+        bag_G_norm_list.append(np.sqrt(np.sum(_FROB_W_NP * bag_tensor ** 2) + EPS))
+        bag_dist_sum_list.append(np.sum(edge_distance[eidxs]))
 
     if n_bags > 0:
-        bag_G_arr = jnp.stack(bag_G_list)
-        bag_G_norm_arr = jnp.array(bag_G_norm_list, dtype=jnp.float32)
-        bag_dist_sum_arr = jnp.array(bag_dist_sum_list, dtype=jnp.float32)
+        bag_G_arr = np.stack(bag_G_list).astype(np.float32)
+        bag_G_norm_arr = np.array(bag_G_norm_list, dtype=np.float32)
+        bag_dist_sum_arr = np.array(bag_dist_sum_list, dtype=np.float32)
     else:
-        bag_G_arr = jnp.zeros((0, 5), dtype=jnp.float32)
-        bag_G_norm_arr = jnp.zeros((0,), dtype=jnp.float32)
-        bag_dist_sum_arr = jnp.zeros((0,), dtype=jnp.float32)
+        bag_G_arr = np.zeros((0, 5), dtype=np.float32)
+        bag_G_norm_arr = np.zeros((0,), dtype=np.float32)
+        bag_dist_sum_arr = np.zeros((0,), dtype=np.float32)
 
     # ---- bag coboundary → nodes & node boundary ← bags ----
     # For bag type (X, Y), coboundary = all atoms of element X or Y
@@ -1027,10 +1065,10 @@ def row_to_complex(
         node_static['Q_ZZ']    = _col('Q_ZZ')
 
     # ---- build cochains ----
-    _a = lambda lst: jnp.asarray(lst, dtype=jnp.int32) if lst else jnp.array([], dtype=jnp.int32)
+    _a = lambda lst: np.asarray(lst, dtype=np.int32) if lst else np.array([], dtype=np.int32)
     node_cochain = Cochain(
         dim=0, num_cells=n_atoms,
-        x=jnp.zeros((n_atoms, 1), dtype=jnp.float32),
+        x=np.zeros((n_atoms, 1), dtype=np.float32),
         static=node_static,
         num_cells_up=n_edges, num_cells_down=n_bags,
         up_senders=_a(node_up_s), up_receivers=_a(node_up_r),
@@ -1044,15 +1082,15 @@ def row_to_complex(
 
     # Store which atoms form each edge for downstream geometry layers
     if n_edges > 0:
-        edge_atoms = jnp.asarray(
-            np.stack([edge_i, edge_j], axis=1), dtype=jnp.int32
+        edge_atoms = np.asarray(
+            np.stack([edge_i, edge_j], axis=1), dtype=np.int32
         )  # (n_edges, 2)
     else:
-        edge_atoms = jnp.zeros((0, 2), dtype=jnp.int32)
+        edge_atoms = np.zeros((0, 2), dtype=np.int32)
 
     edge_cochain = Cochain(
         dim=1, num_cells=n_edges,
-        x=jnp.zeros((n_edges, 1), dtype=jnp.float32),
+        x=np.zeros((n_edges, 1), dtype=np.float32),
         static={'G': edge_G, 'G_norm': edge_G_norm, 'distance': edge_distance,
                 'atoms': edge_atoms},
         num_cells_up=n_bags, num_cells_down=n_atoms,
@@ -1067,7 +1105,7 @@ def row_to_complex(
 
     bag_cochain = Cochain(
         dim=2, num_cells=n_bags,
-        x=jnp.zeros((n_bags, 1), dtype=jnp.float32),
+        x=np.zeros((n_bags, 1), dtype=np.float32),
         static={'G': bag_G_arr, 'G_norm': bag_G_norm_arr, 'distance_sum': bag_dist_sum_arr},
         num_cells_up=n_atoms, num_cells_down=n_edges,
         up_senders=None, up_receivers=None, up_intermediaries=None,

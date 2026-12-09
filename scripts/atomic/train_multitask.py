@@ -97,6 +97,7 @@ from qtnet.jax_models.models_scalar import (
 )
 from qtnet.jax_models.models_inference import SGNN_v2, EGNN_v2, EquivariantGNN_Flex
 from qtnet.jax_models.augmentation import augment_batches_fast
+from qtnet.jax_models.fast_train import train_multitask_fast
 from qtnet.data_utils import (
     create_cv_splits,
     compute_molecular_stats,
@@ -442,6 +443,14 @@ Examples:
         help="Disable per-element loss weighting (use uniform atom weights)",
     )
     parser.add_argument(
+        "--fast-loop", action="store_true",
+        help="Use the device-resident training loop from "
+             "qtnet.jax_models.fast_train (same losses and checkpoints; data "
+             "stays on the accelerator, one host sync per epoch). Intended "
+             "for GPU runs; on CPU both loops run at the same speed. "
+             "See docs/PERFORMANCE.md.",
+    )
+    parser.add_argument(
         "--mse-loss", action="store_true",
         help="Use per-component MSE loss instead of the default norm-based loss "
              "(no Frobenius weighting on tensor components)",
@@ -635,7 +644,10 @@ Examples:
         )  # shape (num_species,), indexed by species index
 
     print(f"\nTraining for {args.epochs - start_epoch} epochs (total={args.epochs})...")
-    train_history, val_history = train_multitask(
+    # Both loops share the same contract (arguments, history format and
+    # checkpoint layout); --fast-loop only changes how work is scheduled.
+    train_fn = train_multitask_fast if args.fast_loop else train_multitask
+    train_history, val_history = train_fn(
         model=model,
         optimizer=optimizer,
         train_batches=train_batches,

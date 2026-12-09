@@ -227,3 +227,4 @@ optimal_hyperparams/
 data_curation/atomic/cluster_analysis/cache_6b/
 *_rerun.pkl.gz
 *_rerun.json
+.jax_cache/

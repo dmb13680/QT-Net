@@ -6,6 +6,13 @@ Changes vs. original layers:
 - Scalar gates are normalised: [r̂_ij, rbf(d)] instead of raw r_ij;
   [Ĝ, rbf(d)] instead of raw G; [ΔĜ, Legendre(alignment)] instead of raw ΔG.
 - EdgeGeometryReminder: equivariant geometry injection at EdgeDown (L=1 + L=2).
+
+Performance note: the message MLPs below take a concatenation of gathered
+receiver/sender/intermediary features as input.  Their first Linear layer is
+evaluated with ``gathered_linear`` (project each feature table once, then
+gather), which is mathematically identical to the concatenate-then-project
+form but avoids most of the per-pair work.  Parameters and checkpoints are
+unchanged.  See ``layer_utils.gathered_linear`` and ``docs/PERFORMANCE.md``.
 """
 
 from typing import Optional, Dict
@@ -24,6 +31,8 @@ from qtnet.jax_models.layer_utils import (
     compute_traceless_outer_product,
     FROBENIUS_WEIGHTS_L2,
     extract_by_indices,
+    gathered_linear,
+    apply_mlp_tail,
 )
 from qtnet.jax_models.equivariant_layers import (
     EquivariantEdgeDownMessages,
@@ -144,9 +153,10 @@ class ScalarNodeEncoder_v2(nnx.Module):
         r_hat = r_ij / (d[:, None] + EPS)
         rbf = self.distance_encoder(d)
 
-        emb_s = chem_embeddings[up_senders]
-        emb_r = chem_embeddings[up_receivers]
-        messages = self.mlp(jnp.concatenate([emb_r, emb_s], axis=-1))
+        # == mlp(concat([emb[r], emb[s]])) with the first Linear per node.
+        h = gathered_linear(self.mlp.layers[0],
+                            [(chem_embeddings, up_receivers), (chem_embeddings, up_senders)])
+        messages = apply_mlp_tail(self.mlp, h)
 
         gate = self.r_gate(jnp.concatenate([r_hat, rbf], axis=-1))
         messages = messages * gate
@@ -210,20 +220,18 @@ class ScalarNodeUpMessages_v2(nnx.Module):
         num_nodes = x.shape[0]
         pos = static['pos']
 
-        h_s = x[up_senders]
-        h_r = x[up_receivers]
-
         r_ij = pos[up_receivers]-pos[up_senders]
         d = jnp.sqrt(jnp.sum(r_ij ** 2, axis=-1) + EPS)
         r_hat = r_ij / (d[:, None] + EPS)
         rbf = self.distance_encoder(d)
 
+        # Same as message_mlp(concat([x[r], x[s], e[i]])), but the first
+        # Linear is applied per node/edge before gathering (fewer FLOPs).
+        parts = [(x, up_receivers), (x, up_senders)]
         if self.num_edge_scalars > 0 and edge_features is not None and up_intermediaries is not None:
-            e_ij = edge_features[up_intermediaries]
-            mlp_input = jnp.concatenate([h_r, h_s, e_ij], axis=-1)
-        else:
-            mlp_input = jnp.concatenate([h_r, h_s], axis=-1)
-        messages = self.message_mlp(mlp_input)
+            parts.append((edge_features, up_intermediaries))
+        h = gathered_linear(self.message_mlp.layers[0], parts)
+        messages = apply_mlp_tail(self.message_mlp, h)
 
         gate = self.r_gate(jnp.concatenate([r_hat, rbf], axis=-1))
         messages = messages * gate
@@ -291,8 +299,9 @@ class ScalarEdgeEncoder_v2(nnx.Module):
         G_hat = G / (G_norm[:, None] + EPS)
         rbf = self.distance_encoder(d)
 
-        node_features = boundary_x[boundary_senders]
-        node_contrib = self.inner_mlp(node_features)
+        # The MLP only depends on the sending node, so evaluate it once per
+        # node and gather afterwards (identical result, ~2E/N times cheaper).
+        node_contrib = self.inner_mlp(boundary_x)[boundary_senders]
         if boundary_mask is not None:
             node_contrib = jnp.where(boundary_mask[:, None], node_contrib, 0.0)
 
@@ -363,8 +372,8 @@ class ScalarEdgeBoundaryMessages_v2(nnx.Module):
         G_hat = G / (G_norm[:, None] + EPS)
         rbf = self.distance_encoder(d)
 
-        node_features = boundary_x[boundary_senders]
-        node_contrib = self.message_mlp(node_features)
+        # Per-node MLP, then gather (identical result, ~2E/N times cheaper).
+        node_contrib = self.message_mlp(boundary_x)[boundary_senders]
         if boundary_mask is not None:
             node_contrib = jnp.where(boundary_mask[:, None], node_contrib, 0.0)
 
@@ -445,12 +454,14 @@ class ScalarEdgeDownMessages_v2(nnx.Module):
         ).squeeze(-1)
         legendre = compute_legendre_basis(alignment, self.legendre_basis_dim)
 
-        # Gather features
-        e_s = x[down_senders]
-        e_r = x[down_receivers]
-        n_k = node_features[down_intermediaries]
-
-        messages = self.message_mlp(jnp.concatenate([e_r, e_s, n_k], axis=-1))
+        # Same as message_mlp(concat([x[r], x[s], nodes[k]])), but the first
+        # Linear is applied per edge/node before gathering: the pair count is
+        # ~20x the edge count, so this removes most of the first layer's work.
+        h = gathered_linear(self.message_mlp.layers[0], [
+            (x, down_receivers), (x, down_senders),
+            (node_features, down_intermediaries),
+        ])
+        messages = apply_mlp_tail(self.message_mlp, h)
 
         gate = self.geo_gate(jnp.concatenate([delta_G_hat, legendre], axis=-1))
         messages = messages * gate

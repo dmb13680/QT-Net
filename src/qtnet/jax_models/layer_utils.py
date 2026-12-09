@@ -780,3 +780,45 @@ def compute_l1_dot_products(
     u_reshaped = u.reshape(-1, num_channels, 3)
     v_reshaped = v.reshape(-1, num_channels, 3)
     return jnp.sum(u_reshaped * v_reshaped, axis=-1)
+
+
+# =============================================================================
+# Gather-after-project for concatenated message inputs
+# =============================================================================
+
+def gathered_linear(linear, parts):
+    """Evaluate ``linear(concat([f[idx] for f, idx in parts], -1))`` cheaply.
+
+    A Linear layer on a concatenation is a sum of block products,
+    ``[a, b, c] @ W = a @ W_a + b @ W_b + c @ W_c``.  When ``a``, ``b``, ``c``
+    are rows gathered from much smaller per-cell feature tables (e.g. edge
+    pairs gathered from edges), projecting the tables first and gathering the
+    projections afterwards gives the same result with far fewer FLOPs and
+    without materialising the concatenated per-pair input.
+
+    Args:
+        linear: an ``nnx.Linear`` whose input is the concatenation of parts.
+        parts: list of ``(features, indices)``; ``indices`` may be ``None``
+            for features that are already per-message.
+    """
+    W = linear.kernel.value
+    out = None
+    off = 0
+    for feats, idx in parts:
+        d = feats.shape[-1]
+        proj = feats @ W[off:off + d]
+        off += d
+        if idx is not None:
+            proj = proj[idx]
+        out = proj if out is None else out + proj
+    assert off == W.shape[0], "parts do not cover the Linear input"
+    if linear.bias is not None:
+        out = out + linear.bias.value
+    return out
+
+
+def apply_mlp_tail(seq, h):
+    """Apply ``seq.layers[1:]`` (everything after the first Linear)."""
+    for layer in seq.layers[1:]:
+        h = layer(h)
+    return h
