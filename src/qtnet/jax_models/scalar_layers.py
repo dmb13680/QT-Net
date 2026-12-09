@@ -4,6 +4,8 @@ import jax.numpy as jnp
 import jax
 import flax.nnx as nnx
 
+from qtnet.jax_models.layer_utils import gathered_linear, apply_mlp_tail
+
 
 class ChemicalEmbedding(nnx.Module):
     """
@@ -604,12 +606,11 @@ class ScalarNodeCoboundaryMessages(nnx.Module):
     ) -> jnp.ndarray:
         num_nodes = x.shape[0]
         
-        node_features = x[coboundary_receivers]
-        edge_features = coboundary_x[coboundary_senders]
-        
-        # Message MLP
-        mlp_input = jnp.concatenate([node_features, edge_features], axis=-1)
-        messages = self.message_mlp(mlp_input)
+        # == message_mlp(concat([x[r], edges[s]])), first Linear applied per
+        # node/edge before gathering (identical result, fewer FLOPs).
+        h = gathered_linear(self.message_mlp.layers[0],
+                            [(x, coboundary_receivers), (coboundary_x, coboundary_senders)])
+        messages = apply_mlp_tail(self.message_mlp, h)
         
         if coboundary_mask is not None:
             messages = jnp.where(coboundary_mask[:, None], messages, 0.0)
